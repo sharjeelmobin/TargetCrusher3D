@@ -1,0 +1,110 @@
+name: Build Target Crusher 3D
+
+on:
+  workflow_dispatch:
+
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+
+  windows-build:
+
+    runs-on: windows-latest
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: "x64"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+
+      - name: Verify AI pose model
+        shell: pwsh
+        run: |
+          $model = "assets/models/pose_landmarker_lite.task"
+
+          if (-not (Test-Path $model)) {
+            throw "MediaPipe pose model is missing."
+          }
+
+      - name: Generate fighting icon
+        run: python generate_icon.py
+
+      - name: Compile Python modules
+        run: |
+          python -m compileall -q character core graphics vision utils ui gameplay main.py
+
+      - name: Verify application imports
+        run: |
+          python -c "import cv2; import mediapipe; from core.arcade_application import ArcadeApplication; print('Application imports passed')"
+
+      - name: Build portable Windows application
+        run: python build_game.py
+
+      - name: Create release directory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release
+
+      - name: Create portable ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive `
+            -Path "dist/TargetCrusher3D" `
+            -DestinationPath "release/TargetCrusher3D-Windows-x64.zip" `
+            -Force
+
+      - name: Build standalone executable
+        run: python build_game.py --onefile
+
+      - name: Copy standalone executable
+        shell: pwsh
+        run: |
+          Copy-Item `
+            "dist/TargetCrusher3D.exe" `
+            "release/TargetCrusher3D.exe"
+
+      - name: Generate SHA256 checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem release -File |
+            ForEach-Object {
+              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+              "$hash  $($_.Name)"
+            } |
+            Set-Content release/SHA256SUMS.txt
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TargetCrusher3D-Windows
+          path: release/
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$env:GITHUB_REF_NAME" `
+            "release/TargetCrusher3D.exe" `
+            "release/TargetCrusher3D-Windows-x64.zip" `
+            "release/SHA256SUMS.txt" `
+            --title "Target Crusher 3D $env:GITHUB_REF_NAME" `
+            --generate-notes
